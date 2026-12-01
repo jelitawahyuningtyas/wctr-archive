@@ -22,9 +22,11 @@ if (isProduction) {
     ) {
         throw new Error("Production harus memakai Supabase Transaction Pooler (host pooler.supabase.com, port 6543).");
     }
-    // Set TLS explicitly while avoiding pg-connection-string's sslmode option
-    // replacing the SSL object supplied below.
-    parsedPoolerUrl.searchParams.delete("sslmode");
+    // Prevent pg-connection-string from rebuilding and overriding the explicit
+    // TLS options below from SSL-related URL parameters.
+    for (const parameter of ["sslmode", "sslrootcert", "sslcert", "sslkey"]) {
+        parsedPoolerUrl.searchParams.delete(parameter);
+    }
     const productionCa = readFileSync(
         fileURLToPath(new URL("../../certs/prod-ca-2021.crt", import.meta.url)),
         "utf8",
