@@ -1,4 +1,6 @@
 import "dotenv/config";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
 
 const { Pool } = pg;
@@ -23,10 +25,14 @@ if (isProduction) {
     // Set TLS explicitly while avoiding pg-connection-string's sslmode option
     // replacing the SSL object supplied below.
     parsedPoolerUrl.searchParams.delete("sslmode");
+    const productionCa = readFileSync(
+        fileURLToPath(new URL("../../certs/prod-ca-2021.crt", import.meta.url)),
+        "utf8",
+    );
 
     poolOptions = {
         connectionString: parsedPoolerUrl.toString(),
-        ssl: { rejectUnauthorized: true },
+        ssl: { rejectUnauthorized: true, ca: productionCa },
         max: 1,
         idleTimeoutMillis: 10_000,
         connectionTimeoutMillis: 8_000,
