@@ -3,12 +3,48 @@ import pg from "pg";
 
 const { Pool } = pg;
 
-const pool = new Pool({
-    host: process.env.DB_HOST,
-    port: Number(process.env.DB_PORT),
-    database: process.env.DB_NAME,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-});
+const isVercelHosted = process.env.VERCEL === "1" && process.env.VERCEL_ENV !== "development";
+const isProduction = process.env.NODE_ENV === "production" || isVercelHosted;
+let poolOptions;
 
-export default pool; 
+if (isProduction) {
+    const poolerUrl = process.env.SUPABASE_DB_POOLER_URL;
+    if (!poolerUrl) {
+        throw new Error("SUPABASE_DB_POOLER_URL wajib dikonfigurasi di production.");
+    }
+    const parsedPoolerUrl = new URL(poolerUrl);
+    if (
+        !["postgres:", "postgresql:"].includes(parsedPoolerUrl.protocol) ||
+        !parsedPoolerUrl.hostname.endsWith(".pooler.supabase.com") ||
+        parsedPoolerUrl.port !== "6543"
+    ) {
+        throw new Error("Production harus memakai Supabase Transaction Pooler (host pooler.supabase.com, port 6543).");
+    }
+    // Set TLS explicitly while avoiding pg-connection-string's sslmode option
+    // replacing the SSL object supplied below.
+    parsedPoolerUrl.searchParams.delete("sslmode");
+
+    poolOptions = {
+        connectionString: parsedPoolerUrl.toString(),
+        ssl: { rejectUnauthorized: true },
+        max: 1,
+        idleTimeoutMillis: 10_000,
+        connectionTimeoutMillis: 8_000,
+        allowExitOnIdle: true,
+    };
+} else {
+    // Local development and tests keep using the existing DB_* configuration.
+    poolOptions = {
+        host: process.env.DB_HOST,
+        port: Number(process.env.DB_PORT),
+        database: process.env.DB_NAME,
+        user: process.env.DB_USER,
+        password: process.env.DB_PASSWORD,
+        max: Number(process.env.DB_POOL_MAX || 10),
+        ...(process.env.DB_SSL === "true" ? { ssl: { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== "false" } } : {}),
+    };
+}
+
+const pool = new Pool(poolOptions);
+
+export default pool;

@@ -1,15 +1,25 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { fileTypeFromBuffer } from "file-type";
 import yauzl from "yauzl";
 import { createAttachmentRecords } from "../repositories/fileAttachmentRepository.js";
+import { findAttachmentsByStorageKeys } from "../repositories/fileAttachmentRepository.js";
 import { findAttachmentById } from "../repositories/documentRepository.js";
+import { getAttachmentBucket, getSupabaseStorageClient } from "../config/supabaseStorage.js";
+import { enqueueStorageCleanupJobs } from "../repositories/storageCleanupRepository.js";
+import { createAttachmentUploadTicket, verifyAttachmentUploadTicket } from "./attachmentUploadToken.js";
 
-const ATTACHMENT_DIRECTORY = fileURLToPath(
-  new URL("../../storage/attachments/", import.meta.url)
-);
+let attachmentRecordWriter = createAttachmentRecords;
+let attachmentLookup = findAttachmentById;
+let cleanupJobEnqueuer = enqueueStorageCleanupJobs;
+let attachmentKeyLookup = findAttachmentsByStorageKeys;
+
+export function configureFileServiceForTests({ createRecords, findAttachment, enqueueCleanupJobs, findAttachmentsByKeys } = {}) {
+  attachmentRecordWriter = createRecords || createAttachmentRecords;
+  attachmentLookup = findAttachment || findAttachmentById;
+  cleanupJobEnqueuer = enqueueCleanupJobs || enqueueStorageCleanupJobs;
+  attachmentKeyLookup = findAttachmentsByKeys || findAttachmentsByStorageKeys;
+}
 const MAX_OOXML_ENTRIES = 10_000;
 const MAX_OOXML_UNCOMPRESSED_BYTES = 100 * 1024 * 1024;
 const MAX_CONTENT_TYPES_BYTES = 256 * 1024;
@@ -515,66 +525,338 @@ async function validateUploadedFile(file) {
 
 export { validateUploadedFile };
 
+export const MAX_ATTACHMENT_SIZE_BYTES = 10 * 1024 * 1024;
+// Signed upload URLs last two hours. Keep a full day after that boundary so
+// slow uploads initiated before expiry cannot race the cleanup worker.
+const DIRECT_UPLOAD_CLEANUP_GRACE_MS = 26 * 60 * 60 * 1000;
+
+function parseDirectUploadDescriptor(descriptor) {
+  const fileName = safeOriginalFileName(descriptor?.fileName);
+  const extension = path.extname(fileName).toLowerCase();
+  const expectedType = ALLOWED_TYPES[extension];
+  const fileSize = Number(descriptor?.fileSize);
+  if (!expectedType) {
+    throw createUploadError("Format yang diizinkan: PDF, DOC, DOCX, XLS, XLSX, JPG, JPEG, dan PNG.");
+  }
+  if (!Number.isSafeInteger(fileSize) || fileSize < 1 || fileSize > MAX_ATTACHMENT_SIZE_BYTES) {
+    throw createUploadError("Ukuran setiap lampiran harus lebih dari 0 dan maksimal 10 MB.");
+  }
+  return { fileName, extension: extension.slice(1), mimeType: expectedType.mime, fileSize };
+}
+
+function verifyDirectUploadTickets(tickets, documentId, userId) {
+  if (!Array.isArray(tickets) || tickets.length < 1 || tickets.length > 5) {
+    throw createUploadError("Unggah 1 sampai 5 lampiran dalam satu permintaan.");
+  }
+  const claims = tickets.map((ticket) => verifyAttachmentUploadTicket(ticket));
+  const keys = new Set();
+  for (const claim of claims) {
+    if (
+      String(claim.documentId) !== String(documentId) ||
+      String(claim.userId) !== String(userId) ||
+      typeof claim.storageKey !== "string" ||
+      !validateAttachmentStorageKey(claim.storageKey) ||
+      !Number.isFinite(claim.cleanupAfter)
+    ) {
+      throw createUploadError("Token upload tidak cocok dengan dokumen atau akun ini.", 403);
+    }
+    if (keys.has(claim.storageKey)) throw createUploadError("Token upload duplikat.");
+    keys.add(claim.storageKey);
+  }
+  return claims;
+}
+
+export async function createAttachmentUploadIntents(documentId, userId, descriptors) {
+  if (!Array.isArray(descriptors) || descriptors.length < 1 || descriptors.length > 5) {
+    throw createUploadError("Unggah 1 sampai 5 lampiran dalam satu permintaan.");
+  }
+  const files = descriptors.map(parseDirectUploadDescriptor);
+  const bucket = getAttachmentBucket();
+  const storage = getSupabaseStorageClient().storage.from(bucket);
+  const supabaseUrl = process.env.SUPABASE_URL;
+  const intents = [];
+
+  for (const file of files) {
+    const storageKey = `${randomUUID()}.${file.extension}`;
+    const { data, error } = await storage.createSignedUploadUrl(storageKey, { upsert: false });
+    if (error) throw error;
+    if (!data?.token || !data?.signedUrl) throw new Error("Supabase tidak menghasilkan signed upload URL.");
+
+    const cleanupAfter = Date.now() + DIRECT_UPLOAD_CLEANUP_GRACE_MS;
+    const ticket = createAttachmentUploadTicket({
+      documentId: String(documentId),
+      userId: String(userId),
+      fileName: file.fileName,
+      storageKey,
+      mimeType: file.mimeType,
+      fileSize: file.fileSize,
+      cleanupAfter,
+    });
+    intents.push({
+      ticket,
+      uploadUrl: new URL(data.signedUrl, supabaseUrl).toString(),
+      fileName: file.fileName,
+      mimeType: file.mimeType,
+    });
+  }
+  return intents;
+}
+
+async function scheduleDirectUploadCleanup(claims, error, correlationId) {
+  if (!claims.length) return;
+  const bucket = getAttachmentBucket();
+  let existing = [];
+  try {
+    existing = await attachmentKeyLookup(claims.map(({ storageKey }) => storageKey));
+  } catch (lookupError) {
+    console.error("Direct upload cleanup could not verify attachment metadata:", {
+      correlationId, bucket, storageKeys: claims.map(({ storageKey }) => storageKey),
+      error: lookupError?.message || String(lookupError),
+      originalError: error?.message || String(error),
+      cleanupScheduled: false,
+    });
+    return;
+  }
+  const attached = new Set(existing.map(({ storage_key: key }) => key));
+  const unreferenced = claims.filter(({ storageKey }) => !attached.has(storageKey));
+  if (!unreferenced.length) return;
+
+  try {
+    const result = await cleanupJobEnqueuer(unreferenced.map((claim) => ({
+      bucket,
+      storageKey: claim.storageKey,
+      source: "UPLOAD_COMPENSATION",
+      documentId: Number(claim.documentId),
+      availableAt: new Date(claim.cleanupAfter),
+    })));
+    console.error("Direct upload cleanup scheduled after signed URL expiry:", {
+      correlationId,
+      bucket,
+      storageKeys: unreferenced.map(({ storageKey }) => storageKey),
+      cleanupJobsCreated: result.created.length,
+      cleanupJobsReactivated: result.reactivated.length,
+      cleanupJobsAlreadyAvailable: result.alreadyAvailable.length,
+      cleanupScheduled: true,
+      error: error?.message || String(error),
+    });
+  } catch (enqueueError) {
+    console.error("Direct upload cleanup enqueue failed:", {
+      correlationId,
+      bucket,
+      storageKeys: unreferenced.map(({ storageKey }) => storageKey),
+      cleanupScheduled: false,
+      error: enqueueError?.message || String(enqueueError),
+      originalError: error?.message || String(error),
+    });
+  }
+}
+
+export async function finalizeAttachmentUploads(documentId, userId, tickets) {
+  const claims = verifyDirectUploadTickets(tickets, documentId, userId);
+  const storage = getSupabaseStorageClient().storage.from(getAttachmentBucket());
+  const correlationId = randomUUID();
+  const pendingRecords = [];
+
+  try {
+    const existing = await attachmentKeyLookup(claims.map(({ storageKey }) => storageKey));
+    if (existing.length === claims.length) {
+      if (existing.some((row) => String(row.document_id) !== String(documentId))) {
+        throw createUploadError("Lampiran sudah terhubung ke dokumen lain.", 409);
+      }
+      return existing;
+    }
+    if (existing.length) throw createUploadError("Sebagian lampiran dari upload ini sudah tersimpan.", 409);
+
+    for (const claim of claims) {
+      const { data: info, error: infoError } = await storage.info(claim.storageKey);
+      if (infoError) throw infoError;
+      if (!info) throw createUploadError("File belum ditemukan di Storage. Ulangi upload.", 409);
+      const actualSize = Number(info.size);
+      if (actualSize !== claim.fileSize || actualSize > MAX_ATTACHMENT_SIZE_BYTES) {
+        throw createUploadError("Ukuran file aktual tidak sesuai atau melebihi batas 10 MB.");
+      }
+
+      const { data, error } = await storage.download(claim.storageKey);
+      if (error) throw error;
+      if (!data) throw createUploadError("File belum ditemukan di Storage. Ulangi upload.", 409);
+      const buffer = Buffer.from(await data.arrayBuffer());
+      if (buffer.length !== actualSize) throw createUploadError("Ukuran file Storage tidak cocok dengan metadata.");
+      const valid = await validateUploadedFile({
+        originalname: claim.fileName,
+        mimetype: claim.mimeType,
+        size: buffer.length,
+        buffer,
+      });
+      pendingRecords.push({
+        documentId: Number(documentId),
+        fileName: valid.fileName,
+        storageKey: claim.storageKey,
+        mimeType: valid.mimeType,
+        fileSize: valid.fileSize,
+      });
+    }
+
+    return await attachmentRecordWriter(pendingRecords);
+  } catch (error) {
+    const attached = await attachmentKeyLookup(claims.map(({ storageKey }) => storageKey)).catch(() => null);
+    if (attached?.length === claims.length && attached.every((row) => String(row.document_id) === String(documentId))) {
+      return attached;
+    }
+    if (attached) await scheduleDirectUploadCleanup(claims, error, correlationId);
+    else {
+      console.error("Direct upload failed and PostgreSQL metadata status could not be verified:", {
+        correlationId,
+        bucket: getAttachmentBucket(),
+        storageKeys: claims.map(({ storageKey }) => storageKey),
+        cleanupScheduled: false,
+        error: error?.message || String(error),
+      });
+    }
+    throw error;
+  }
+}
+
 export async function storeAttachments(documentId, files) {
   if (!Array.isArray(files) || files.length === 0) {
     throw createUploadError("Pilih setidaknya satu lampiran untuk diunggah.");
   }
 
   const validFiles = await Promise.all(files.map(validateUploadedFile));
-  const savedFiles = [];
+  const pendingRecords = [];
+  const attemptedKeys = [];
+  const correlationId = randomUUID();
+  const bucket = getAttachmentBucket();
+  const storage = getSupabaseStorageClient().storage.from(bucket);
 
   try {
-    await mkdir(ATTACHMENT_DIRECTORY, { recursive: true });
-
     for (const file of validFiles) {
       const storageKey = `${randomUUID()}.${file.extension}`;
-      const diskPath = path.join(ATTACHMENT_DIRECTORY, storageKey);
-      await writeFile(diskPath, file.buffer, { flag: "wx" });
-      savedFiles.push({
+      // Track before upload: on a network timeout the object may have reached Storage
+      // even though the client did not receive a successful response.
+      attemptedKeys.push(storageKey);
+      const { error } = await storage.upload(storageKey, file.buffer, {
+        contentType: file.mimeType,
+        upsert: false,
+      });
+      if (error) throw error;
+      pendingRecords.push({
         documentId,
         fileName: file.fileName,
         storageKey,
         mimeType: file.mimeType,
         fileSize: file.fileSize,
-        diskPath,
       });
     }
 
-    const records = await createAttachmentRecords(savedFiles);
+    const records = await attachmentRecordWriter(pendingRecords);
     return records;
   } catch (error) {
-    await Promise.all(
-      savedFiles.map((file) => rm(file.diskPath, { force: true }).catch(() => {}))
-    );
+    if (attemptedKeys.length > 0) {
+      let cleanupError;
+      try {
+        ({ error: cleanupError } = await storage.remove(attemptedKeys));
+      } catch (removeException) {
+        cleanupError = removeException;
+      }
+      if (cleanupError) {
+        let cleanupJobCount = 0;
+        let cleanupJobsAlreadyAvailable = 0;
+        let cleanupJobsReactivated = 0;
+        let enqueueError;
+        try {
+          const enqueueResult = await cleanupJobEnqueuer(attemptedKeys.map((storageKey) => ({
+            bucket,
+            storageKey,
+            source: "UPLOAD_COMPENSATION",
+            documentId,
+          })));
+          cleanupJobCount = enqueueResult.created.length + enqueueResult.reactivated.length;
+          cleanupJobsReactivated = enqueueResult.reactivated.length;
+          cleanupJobsAlreadyAvailable = enqueueResult.alreadyAvailable.length;
+        } catch (error) {
+          enqueueError = error;
+        }
+        console.error("Supabase Storage upload compensation failed:", {
+          correlationId,
+          bucket,
+          storageKeys: attemptedKeys,
+          cleanupJobsQueued: cleanupJobCount,
+          cleanupJobsCreated: cleanupJobCount - cleanupJobsReactivated,
+          cleanupJobsReactivated,
+          cleanupJobsAlreadyAvailable,
+          enqueueFailed: Boolean(enqueueError),
+          error: cleanupError.message || String(cleanupError),
+          originalError: error?.message || String(error),
+          enqueueError: enqueueError?.message,
+        });
+        if (error instanceof Error) {
+          error.storageReconciliation = {
+            correlationId,
+            bucket,
+            storageKeys: attemptedKeys,
+            cleanupJobsQueued: cleanupJobCount,
+          };
+        }
+      }
+    }
     throw error;
   }
 }
 
-export function getStoredAttachmentPath(storageKey) {
+export function validateAttachmentStorageKey(storageKey) {
   if (
     typeof storageKey !== "string" ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(pdf|doc|docx|xls|xlsx|jpg|jpeg|png)$/i.test(storageKey)
   ) {
     throw new Error("Storage key lampiran tidak valid.");
   }
-  return path.join(ATTACHMENT_DIRECTORY, storageKey);
+  return storageKey;
 }
 
 export async function deleteStoredAttachments(storageKeys) {
-  const results = await Promise.allSettled(
-    storageKeys.map(async (storageKey) => {
-      await rm(getStoredAttachmentPath(storageKey), { force: true });
-    })
-  );
-  return results.filter((result) => result.status === "rejected");
+  const bucket = getAttachmentBucket();
+  let keys;
+  try {
+    keys = storageKeys.map(validateAttachmentStorageKey);
+  } catch (error) {
+    return [{ error, bucket, keys: storageKeys }];
+  }
+  if (!keys.length) return [];
+  try {
+    const { error } = await getSupabaseStorageClient().storage
+      .from(bucket)
+      .remove(keys);
+    return error ? [{ error, bucket, keys }] : [];
+  } catch (error) {
+    return [{ error, bucket, keys }];
+  }
 }
 
 export async function getStoredAttachmentForDownload(documentId, attachmentId) {
-  const attachment = await findAttachmentById(documentId, attachmentId);
+  const attachment = await attachmentLookup(documentId, attachmentId);
   if (!attachment) return null;
+
+  const storageKey = validateAttachmentStorageKey(attachment.storage_key);
+  const { data, error } = await getSupabaseStorageClient().storage
+    .from(getAttachmentBucket())
+    .download(storageKey);
+  if (error) throw error;
+  if (!data) throw new Error("Objek lampiran tidak ditemukan di Supabase Storage.");
 
   return {
     attachment,
-    filePath: getStoredAttachmentPath(attachment.storage_key),
+    file: data,
   };
+}
+
+export async function createStoredAttachmentDownloadUrl(documentId, attachmentId) {
+  const attachment = await attachmentLookup(documentId, attachmentId);
+  if (!attachment) return null;
+  const storageKey = validateAttachmentStorageKey(attachment.storage_key);
+  const { data, error } = await getSupabaseStorageClient().storage
+    .from(getAttachmentBucket())
+    .createSignedUrl(storageKey, 60, { download: attachment.file_name });
+  if (error) throw error;
+  if (!data?.signedUrl) throw new Error("Supabase tidak menghasilkan signed download URL.");
+  return { attachment, signedUrl: data.signedUrl };
 }

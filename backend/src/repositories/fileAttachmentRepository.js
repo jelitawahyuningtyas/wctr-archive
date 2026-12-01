@@ -34,3 +34,15 @@ export async function createAttachmentRecords(attachments) {
     client.release();
   }
 }
+
+export async function findAttachmentsByStorageKeys(storageKeys) {
+  if (!storageKeys.length) return [];
+  const result = await pool.query(
+    `SELECT file_attachment_id, document_id, file_name, storage_key,
+            mime_type, file_size, created_at
+       FROM file_attachment
+      WHERE storage_key = ANY($1::text[])`,
+    [storageKeys]
+  );
+  return result.rows;
+}

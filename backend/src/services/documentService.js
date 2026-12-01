@@ -13,10 +13,7 @@ import {
   publishDraftByOwner,
   updateDocumentByOwner,
 } from "../repositories/documentRepository.js";
-import {
-  deleteStoredAttachments,
-  getStoredAttachmentForDownload,
-} from "./fileService.js";
+import { createStoredAttachmentDownloadUrl } from "./fileService.js";
 
 function createDocumentError(message, statusCode) {
   const error = new Error(message);
@@ -177,11 +174,6 @@ export async function deleteDocumentForUser(documentId, userId) {
     throw createDocumentError("Dokumen tidak ditemukan.", 404);
   }
 
-  const cleanupErrors = await deleteStoredAttachments(deletedDocument.storageKeys);
-  if (cleanupErrors.length > 0) {
-    console.error("Some attachment files could not be removed:", cleanupErrors.length);
-  }
-
   return { document_id: deletedDocument.documentId };
 }
 
@@ -191,7 +183,7 @@ export async function getAttachmentDownloadForUser(documentId, attachmentId, use
     throw createDocumentError("Dokumen tidak ditemukan.", 404);
   }
 
-  const result = await getStoredAttachmentForDownload(documentId, attachmentId);
+  const result = await createStoredAttachmentDownloadUrl(documentId, attachmentId);
   if (!result) {
     throw createDocumentError("Lampiran tidak ditemukan.", 404);
   }

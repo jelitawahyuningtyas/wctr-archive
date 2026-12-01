@@ -9,12 +9,21 @@ if (!sessionSecret || sessionSecret.length < 32) {
   throw new Error("SESSION_SECRET wajib disetel dengan minimal 32 karakter.");
 }
 
-const isProduction = process.env.NODE_ENV === "production";
+const isProduction = process.env.NODE_ENV === "production" ||
+  (process.env.VERCEL === "1" && process.env.VERCEL_ENV !== "development");
+const configuredSameSite = process.env.SESSION_COOKIE_SAME_SITE?.toLowerCase();
+const sameSite = configuredSameSite || (isProduction ? "none" : "lax");
+if (!["lax", "strict", "none"].includes(sameSite)) {
+  throw new Error("SESSION_COOKIE_SAME_SITE harus bernilai lax, strict, atau none.");
+}
+if (sameSite === "none" && !isProduction) {
+  throw new Error("SESSION_COOKIE_SAME_SITE=none memerlukan HTTPS production.");
+}
 const sessionCookieName = "wctr.sid";
 const sessionCookieOptions = {
   httpOnly: true,
   secure: isProduction,
-  sameSite: "lax",
+  sameSite,
   path: "/",
   maxAge: 8 * 60 * 60 * 1000,
 };

@@ -1,4 +1,6 @@
 import pool from "../config/database.js";
+import { enqueueStorageCleanupJobs } from "./storageCleanupRepository.js";
+import { getAttachmentBucket } from "../config/supabaseStorage.js";
 
 export async function isDocumentTypeAvailableForTeam(documentTypeId, teamId) {
   const result = await pool.query(
@@ -221,8 +223,9 @@ export async function updateDocumentByOwner(documentId, userId, document) {
   return result.rows[0] ?? null;
 }
 
-export async function deleteDocumentByOwner(documentId, userId) {
-  const client = await pool.connect();
+export async function deleteDocumentByOwner(documentId, userId, databasePool = pool) {
+  const client = await databasePool.connect();
+  let storageKeys = [];
   try {
     await client.query("BEGIN");
     const documentResult = await client.query(
@@ -237,17 +240,43 @@ export async function deleteDocumentByOwner(documentId, userId) {
     }
 
     const attachmentResult = await client.query(
-      "SELECT storage_key FROM file_attachment WHERE document_id = $1",
+      `SELECT file_attachment_id, storage_key
+         FROM file_attachment WHERE document_id = $1
+        ORDER BY file_attachment_id FOR UPDATE`,
       [documentId]
     );
+    storageKeys = attachmentResult.rows.map((row) => row.storage_key);
+    const enqueueResult = await enqueueStorageCleanupJobs(attachmentResult.rows.map((row) => ({
+      bucket: getAttachmentBucket(),
+      storageKey: row.storage_key,
+      source: "DOCUMENT_DELETE",
+      documentId,
+      fileAttachmentId: row.file_attachment_id,
+    })), client);
     await client.query(
       "DELETE FROM document WHERE document_id = $1 AND created_by = $2",
       [documentId, userId]
     );
     await client.query("COMMIT");
-    return { documentId, storageKeys: attachmentResult.rows.map((row) => row.storage_key) };
+    return {
+      documentId,
+      storageKeys,
+      cleanupJobsQueued: enqueueResult.created.length + enqueueResult.reactivated.length,
+      cleanupJobsCreated: enqueueResult.created.length,
+      cleanupJobsReactivated: enqueueResult.reactivated.length,
+      cleanupJobsAlreadyAvailable: enqueueResult.alreadyAvailable.length,
+    };
   } catch (error) {
-    await client.query("ROLLBACK");
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackError) {
+      console.error("Database rollback failed during document and Storage deletion:", {
+        documentId,
+        keys: storageKeys,
+        error: rollbackError.message,
+        originalError: error.message,
+      });
+    }
     throw error;
   } finally {
     client.release();

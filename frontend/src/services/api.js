@@ -1,4 +1,14 @@
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://localhost:3000").replace(/\/$/, "");
+const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim();
+if (import.meta.env.PROD && !configuredApiBaseUrl) {
+  throw new Error("VITE_API_BASE_URL wajib disetel untuk production build.");
+}
+if (import.meta.env.PROD && /localhost|127\.0\.0\.1/i.test(configuredApiBaseUrl)) {
+  throw new Error("VITE_API_BASE_URL production tidak boleh menunjuk ke localhost.");
+}
+if (import.meta.env.PROD && !/^https:\/\//i.test(configuredApiBaseUrl)) {
+  throw new Error("VITE_API_BASE_URL production harus menggunakan HTTPS.");
+}
+const API_BASE_URL = (configuredApiBaseUrl || "http://localhost:3000").replace(/\/$/, "");
 
 export function apiUrl(path) {
   if (/^https?:\/\//i.test(path)) return path;
@@ -131,14 +141,41 @@ export async function fetchDraft(documentId) {
 
 export async function uploadAttachments(documentId, files, { isDraft = true } = {}) {
   if (!files?.length) return [];
-  const formData = new FormData();
-  files.forEach((file) => formData.append("attachments", file));
-  const route = isDraft ? `/api/documents/drafts/${documentId}/attachments` : `/api/documents/${documentId}/attachments`;
-  const result = await apiRequest(route, {
+  const baseRoute = isDraft
+    ? `/api/documents/drafts/${documentId}/attachments`
+    : `/api/documents/${documentId}/attachments`;
+  const initiated = await apiRequest(`${baseRoute}/upload-urls`, {
     method: "POST",
-    body: formData,
+    body: JSON.stringify({
+      files: files.map((file) => ({ fileName: file.name, fileSize: file.size })),
+    }),
   });
-  return result.data;
+
+  let directUploadError;
+  try {
+    for (const [index, intent] of initiated.data.entries()) {
+      const uploadResponse = await fetch(intent.uploadUrl, {
+        method: "PUT",
+        headers: { "Content-Type": intent.mimeType },
+        body: files[index],
+      });
+      if (!uploadResponse.ok) {
+        throw new Error(`Upload ${intent.fileName} gagal (${uploadResponse.status}).`);
+      }
+    }
+  } catch (error) {
+    directUploadError = error;
+  }
+
+  try {
+    const finalized = await apiRequest(`${baseRoute}/finalize`, {
+      method: "POST",
+      body: JSON.stringify({ tickets: initiated.data.map(({ ticket }) => ticket) }),
+    });
+    return finalized.data;
+  } catch (error) {
+    throw directUploadError || error;
+  }
 }
 
 export async function fetchNotifications() {

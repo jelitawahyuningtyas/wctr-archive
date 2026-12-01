@@ -10,7 +10,7 @@ import {
   saveDraft,
   updateDocumentForUser,
 } from "../services/documentService.js";
-import { storeAttachments } from "../services/fileService.js";
+import { createAttachmentUploadIntents, finalizeAttachmentUploads, storeAttachments } from "../services/fileService.js";
 import { parseDocumentId } from "../validators/documentValidator.js";
 
 export async function createDraft(request, response) {
@@ -72,6 +72,40 @@ export async function uploadDocumentAttachments(request, response) {
     }
     console.error("Upload attachment error:", error);
     return response.status(500).json({ status: "error", message: "Lampiran gagal disimpan." });
+  }
+}
+
+export async function createAttachmentUploadUrls(request, response) {
+  try {
+    const intents = await createAttachmentUploadIntents(
+      request.documentId,
+      request.user.user_id,
+      request.body?.files
+    );
+    return response.status(201).json({ status: "ok", data: intents });
+  } catch (error) {
+    if (error.statusCode) {
+      return response.status(error.statusCode).json({ status: "error", message: error.message });
+    }
+    console.error("Create attachment upload URL error:", error);
+    return response.status(502).json({ status: "error", message: "URL upload lampiran gagal disiapkan." });
+  }
+}
+
+export async function finalizeAttachmentUpload(request, response) {
+  try {
+    const attachments = await finalizeAttachmentUploads(
+      request.documentId,
+      request.user.user_id,
+      request.body?.tickets
+    );
+    return response.status(201).json({ status: "ok", message: "Lampiran berhasil disimpan.", data: attachments });
+  } catch (error) {
+    if (error.statusCode) {
+      return response.status(error.statusCode).json({ status: "error", message: error.message });
+    }
+    console.error("Finalize attachment upload error:", error);
+    return response.status(500).json({ status: "error", message: "Lampiran gagal divalidasi atau disimpan." });
   }
 }
 
@@ -196,18 +230,14 @@ export async function downloadAttachment(request, response) {
   }
 
   try {
-    const { attachment, filePath } = await getAttachmentDownloadForUser(
+    const { signedUrl } = await getAttachmentDownloadForUser(
       documentId,
       attachmentId,
       request.user
     );
-    return response.download(filePath, attachment.file_name, (error) => {
-      if (!error) return;
-      console.error("Download attachment error:", error);
-      if (!response.headersSent) {
-        response.status(404).json({ status: "error", message: "File lampiran tidak tersedia." });
-      }
-    });
+    response.setHeader("Cache-Control", "private, no-store");
+    response.setHeader("Referrer-Policy", "no-referrer");
+    return response.redirect(302, signedUrl);
   } catch (error) {
     if (error.statusCode) {
       return response.status(error.statusCode).json({ status: "error", message: error.message });

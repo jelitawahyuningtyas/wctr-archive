@@ -6,10 +6,13 @@
   "scripts": {
     "dev": "nodemon src/server.js",
     "start": "node src/server.js",
-    "test:upload": "node --test tests/uploadValidation.test.js",
-    "test:access": "node --test tests/access.integration.test.js"
+    "test:upload": "node --test tests/uploadValidation.test.js tests/directAttachmentTransfer.test.js",
+    "test:access": "node --test tests/access.integration.test.js",
+    "test:storage": "node --test tests/fileStorage.test.js tests/storageDeleteTransaction.test.js tests/storageCleanupWorker.test.js tests/storageOrphanReconciliation.test.js tests/storageCleanupCron.test.js tests/storageTestIsolation.test.js",
+    "test:storage:integration": "node --test tests/storageCleanup.integration.test.js tests/storageCleanup.supabase.integration.test.js"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "argon2": "^0.45.2",
     "connect-pg-simple": "^10.0.0",
     "dotenv": "^18.0.9",
@@ -22,5 +25,15 @@
   },
   "devDependencies": {
     "nodemon": "^3.1.14"
+  },
+  "overrides": {
+    "argon2": {
+      "cross-env": {
+        "cross-spawn": "7.1.0"
+      }
+    },
+    "nodemon": {
+      "minimatch": "11.0.1"
+    }
   }
 }

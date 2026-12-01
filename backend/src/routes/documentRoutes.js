@@ -9,6 +9,8 @@ import {
   getMyArchives,
   publishDraft,
   uploadDocumentAttachments,
+  createAttachmentUploadUrls,
+  finalizeAttachmentUpload,
   updateDocument,
   deleteDocument,
 } from "../controllers/documentController.js";
@@ -35,10 +37,30 @@ router.get("/drafts", validateArchiveListQuery(), getDrafts);
 router.get("/drafts/:documentId", getDraftById);
 router.post("/drafts/:documentId/publish", publishDraft);
 router.post(
+  "/drafts/:documentId/attachments/upload-urls",
+  authorizeDraftAttachment,
+  createAttachmentUploadUrls
+);
+router.post(
+  "/drafts/:documentId/attachments/finalize",
+  authorizeDraftAttachment,
+  finalizeAttachmentUpload
+);
+router.post(
   "/drafts/:documentId/attachments",
   authorizeDraftAttachment,
   uploadAttachments,
   uploadDocumentAttachments
+);
+router.post(
+  "/:documentId/attachments/upload-urls",
+  authorizeOwnedAttachment,
+  createAttachmentUploadUrls
+);
+router.post(
+  "/:documentId/attachments/finalize",
+  authorizeOwnedAttachment,
+  finalizeAttachmentUpload
 );
 router.post(
   "/:documentId/attachments",

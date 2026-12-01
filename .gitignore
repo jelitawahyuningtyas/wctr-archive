@@ -26,6 +26,7 @@ dist-ssr
 # Environment variables and secrets
 .env
 .env.*
+!backend/.env.example
 
 # Playwright test artifacts
 .playwright-cli/
