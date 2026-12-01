@@ -1,0 +1,74 @@
+
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@200;300;400;500;600;700;800&display=swap');
+@import "tailwindcss";
+
+/* GLOBAL STYLE */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  background-color: #f6f6ff;
+}
+
+#root {
+  width: 100%;
+  min-height: 100vh;
+  margin: 0;
+  padding: 0;
+}
+
+/* CUSTOM COLOR PALETTE */
+@theme {
+  --color-emerald: #215E61;
+
+  --color-baby-green: #E3F3F6;
+  --color-baby-blue: #ADE8F4;
+  --color-mid-blue: #00B4D8;
+  --color-blue: #023EBA;
+  --color-dark-blue: #03045E;
+
+  --color-baby-purple: #B7B9F4;
+  --color-mid-purple: #9FA1FF;
+  --color-dark-purple: #362F4F;
+
+  --color-baby-grey: #F4F2F2;
+  --color-dark-grey-green: #233D4D;
+
+  --color-yellow: #FFEA00;
+  --color-kuning-jeruk: #FFBC1F;
+  --color-yellow-neon: #E4FF30;
+
+  --color-orange: #FE7F2D;
+  --color-white-cream: #FFFAF3;
+  --color-red: #F62440;
+  --color-white: #FFFFFF;
+}
+
+/* HIDE SCROLLBAR */
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
+
+.scrollbar-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* CUSTOM ANIMATION */
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in-up {
+  animation: fadeInUp 0.3s ease-out;
+}
