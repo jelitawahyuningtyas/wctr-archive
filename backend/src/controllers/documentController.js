@@ -230,14 +230,21 @@ export async function downloadAttachment(request, response) {
   }
 
   try {
-    const { signedUrl } = await getAttachmentDownloadForUser(
+    const { attachment, signedUrl } = await getAttachmentDownloadForUser(
       documentId,
       attachmentId,
       request.user
     );
     response.setHeader("Cache-Control", "private, no-store");
     response.setHeader("Referrer-Policy", "no-referrer");
-    return response.redirect(302, signedUrl);
+    return response.status(200).json({
+      status: "ok",
+      data: {
+        signedUrl,
+        fileName: attachment.file_name,
+        mimeType: attachment.mime_type,
+      },
+    });
   } catch (error) {
     if (error.statusCode) {
       return response.status(error.statusCode).json({ status: "error", message: error.message });

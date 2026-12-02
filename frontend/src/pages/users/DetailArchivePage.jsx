@@ -4,6 +4,7 @@ import { useLocation, useParams } from "react-router-dom";
 import ArchiveDetailCard from "../../components/cards/ArchiveDetailCard";
 import BackButton from "../../components/ui/BackButton";
 import { downloadAttachment as fetchAttachment, fetchDocument } from "../../services/api";
+import { startAttachmentDownload } from "../../services/attachmentObjectUrl";
 
 function DetailArchivePage() {
   const { documentId } = useParams();
@@ -26,11 +27,7 @@ function DetailArchivePage() {
   const handleDownload = async (attachment) => {
     try {
       const objectUrl = await fetchAttachment(attachment);
-      const link = document.createElement("a");
-      link.href = objectUrl;
-      link.download = attachment.name;
-      link.click();
-      URL.revokeObjectURL(objectUrl);
+      startAttachmentDownload(objectUrl, attachment.name);
     } catch (requestError) { setDownloadError(requestError.message); }
   };
   const loading = loadState.documentId !== documentId;

@@ -263,7 +263,12 @@ test("session access, draft privacy, company visibility, notifications and attac
   const attachment = publishedDetail.data.data.attachments[0];
   const download = await request(attachment.download_url, { cookie: otherTeamUser.cookie });
   assert.equal(download.response.status, 200);
-  assert.match(Buffer.from(download.data).toString("ascii", 0, 8), /^%PDF-1\./);
+  assert.equal(download.response.redirected, false, "attachment endpoint should return JSON instead of redirecting to Storage");
+  assert.equal(download.data.status, "ok");
+  assert.equal(download.data.data.fileName, "integration.pdf");
+  const signedDownloadUrl = new URL(download.data.data.signedUrl);
+  assert.equal(signedDownloadUrl.protocol, "https:");
+  assert.match(signedDownloadUrl.hostname, /\.supabase\.co$/);
   assert.equal((await request(attachment.download_url, { cookie: sameTeamUser.cookie })).response.status, 404);
   assert.equal((await request(attachment.download_url)).response.status, 401);
 

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Download, FileText } from "lucide-react";
 import { fetchSignedAttachment } from "../../services/api";
+import { createAttachmentObjectUrl, revokeAttachmentObjectUrl } from "../../services/attachmentObjectUrl";
 
 const getAttachmentName = (attachment) => {
   if (typeof attachment === "string") {
@@ -35,12 +36,12 @@ const AttachmentCard = ({ attachment, onDownload }) => {
     let objectUrl = "";
     fetchSignedAttachment(remoteUrl).then((blob) => {
       if (!active) return;
-      objectUrl = URL.createObjectURL(blob);
+      objectUrl = createAttachmentObjectUrl(blob);
       setObjectUrlState({ attachment, url: objectUrl });
     }).catch(() => {});
     return () => {
       active = false;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      revokeAttachmentObjectUrl(objectUrl);
     };
   }, [attachment]);
 
@@ -49,14 +50,14 @@ const AttachmentCard = ({ attachment, onDownload }) => {
       return undefined;
     }
 
-    const objectUrl = URL.createObjectURL(attachment);
+    const objectUrl = createAttachmentObjectUrl(attachment);
     const frameId = requestAnimationFrame(() => {
       setObjectUrlState({ attachment, url: objectUrl });
     });
 
     return () => {
       cancelAnimationFrame(frameId);
-      URL.revokeObjectURL(objectUrl);
+      revokeAttachmentObjectUrl(objectUrl);
     };
   }, [attachment]);
 

@@ -1,4 +1,5 @@
-import { fetchSignedUrl, fetchWithSession } from "./credentialFetch";
+import { fetchAttachmentBlob, fetchWithSession } from "./credentialFetch";
+import { createAttachmentObjectUrl } from "./attachmentObjectUrl";
 
 const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim();
 if (import.meta.env.PROD && !configuredApiBaseUrl) {
@@ -46,8 +47,7 @@ async function parseResponse(response) {
 }
 
 export async function fetchSignedAttachment(url) {
-  const response = await fetchSignedUrl(url);
-  return parseResponse(response);
+  return fetchAttachmentBlob(apiUrl(url), parseResponse);
 }
 
 export function normalizeUser(user) {
@@ -207,5 +207,5 @@ export async function markNotificationRead(notificationId) {
 
 export async function downloadAttachment(attachment) {
   const blob = await fetchSignedAttachment(attachment.downloadUrl);
-  return URL.createObjectURL(blob);
+  return createAttachmentObjectUrl(blob);
 }
