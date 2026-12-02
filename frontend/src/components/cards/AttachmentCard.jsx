@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Download, FileText } from "lucide-react";
-import { apiRequest } from "../../services/api";
+import { fetchSignedAttachment } from "../../services/api";
 
 const getAttachmentName = (attachment) => {
   if (typeof attachment === "string") {
@@ -33,7 +33,7 @@ const AttachmentCard = ({ attachment, onDownload }) => {
     if (!remoteUrl) return undefined;
     let active = true;
     let objectUrl = "";
-    apiRequest(remoteUrl).then((blob) => {
+    fetchSignedAttachment(remoteUrl).then((blob) => {
       if (!active) return;
       objectUrl = URL.createObjectURL(blob);
       setObjectUrlState({ attachment, url: objectUrl });

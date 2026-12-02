@@ -1,3 +1,5 @@
+import { fetchSignedUrl, fetchWithSession } from "./credentialFetch";
+
 const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim();
 if (import.meta.env.PROD && !configuredApiBaseUrl) {
   throw new Error("VITE_API_BASE_URL wajib disetel untuk production build.");
@@ -22,11 +24,14 @@ export async function apiRequest(path, options = {}) {
     headers.set("Content-Type", "application/json");
   }
 
-  const response = await fetch(apiUrl(path), {
+  const response = await fetchWithSession(apiUrl(path), {
     ...options,
     headers,
-    credentials: "include",
   });
+  return parseResponse(response);
+}
+
+async function parseResponse(response) {
   const contentType = response.headers.get("content-type") || "";
   const payload = contentType.includes("application/json")
     ? await response.json()
@@ -38,6 +43,11 @@ export async function apiRequest(path, options = {}) {
     throw error;
   }
   return payload;
+}
+
+export async function fetchSignedAttachment(url) {
+  const response = await fetchSignedUrl(url);
+  return parseResponse(response);
 }
 
 export function normalizeUser(user) {
@@ -196,6 +206,6 @@ export async function markNotificationRead(notificationId) {
 }
 
 export async function downloadAttachment(attachment) {
-  const blob = await apiRequest(attachment.downloadUrl, { method: "GET" });
+  const blob = await fetchSignedAttachment(attachment.downloadUrl);
   return URL.createObjectURL(blob);
 }
