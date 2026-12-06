@@ -15,6 +15,8 @@ import { apiRequest, documentPayload, fetchDashboard, fetchDocumentList, fetchDo
 function App() {
   const [user, setUser] = useState(null);
   const [teams, setTeams] = useState([]);
+  const [isTeamsLoading, setIsTeamsLoading] = useState(true);
+  const [teamsError, setTeamsError] = useState("");
   const [documentTypeOptions, setDocumentTypeOptions] = useState([]);
   const [documents, setDocuments] = useState([]);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
@@ -24,20 +26,29 @@ function App() {
   const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
   const [dashboardState, setDashboardState] = useState({ data: null, isLoading: false, error: "" });
 
+  const loadTeams = useCallback(async () => {
+    setIsTeamsLoading(true);
+    setTeamsError("");
+    try {
+      const response = await apiRequest("/api/teams");
+      setTeams(response.data.map((team) => ({ value: String(team.team_id), label: team.team_name, ...team })));
+    } catch (error) {
+      setTeams([]);
+      setTeamsError(error.message || "Daftar tim gagal dimuat.");
+    } finally {
+      setIsTeamsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
-    Promise.all([
-      apiRequest("/api/teams"),
-      apiRequest("/api/auth/me"),
-    ]).then(([teamResponse, sessionResponse]) => {
-      if (!active) return;
-      setTeams(teamResponse.data.map((team) => ({ value: String(team.team_id), label: team.team_name, ...team })));
-      setUser(normalizeUser(sessionResponse?.data));
-    }).catch((error) => {
-      if (active) setDataError(error.message);
-    }).finally(() => { if (active) setIsAuthLoading(false); });
+    Promise.resolve().then(() => { if (active) loadTeams(); });
+    apiRequest("/api/auth/me")
+      .then((response) => { if (active) setUser(normalizeUser(response?.data)); })
+      .catch((error) => { if (active) setDataError(error.message); })
+      .finally(() => { if (active) setIsAuthLoading(false); });
     return () => { active = false; };
-  }, []);
+  }, [loadTeams]);
 
   const refreshDocuments = useCallback(async () => {
     if (!user) return;
@@ -147,8 +158,8 @@ function App() {
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="login" element={user ? <Navigate to="/home" replace /> : <LoginPage teams={teams} onLogin={handleLogin} />} />
-        <Route path="signup" element={user ? <Navigate to="/home" replace /> : <SignupPage teams={teams} onSignup={handleSignup} />} />
+        <Route path="login" element={user ? <Navigate to="/home" replace /> : <LoginPage teams={teams} isTeamsLoading={isTeamsLoading} teamsError={teamsError} onRetryTeams={loadTeams} onLogin={handleLogin} />} />
+        <Route path="signup" element={user ? <Navigate to="/home" replace /> : <SignupPage teams={teams} isTeamsLoading={isTeamsLoading} teamsError={teamsError} onRetryTeams={loadTeams} onSignup={handleSignup} />} />
         <Route element={protectedPage(<AppLayout user={user} onLogout={handleLogout} />)}>
           <Route index element={<Navigate to="/home" replace />} />
           <Route path="home" element={<HomePage user={user} dashboard={dashboardState.data} isLoading={!dashboardState.data && !dashboardState.error} error={dashboardState.error} />} />

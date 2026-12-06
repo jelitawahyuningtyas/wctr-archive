@@ -5,7 +5,7 @@ import TeamSelector from "../common/TeamSelector";
 import FormField from "../forms/FormField";
 import Button from "../ui/Button";
 
-const AuthForm = ({ mode, onLogin, onSignup, teams = [] }) => {
+const AuthForm = ({ mode, onLogin, onSignup, teams = [], isTeamsLoading = false, teamsError = "", onRetryTeams }) => {
     const isSignup = mode === "signup";
     const navigate = useNavigate();
 
@@ -113,6 +113,31 @@ const AuthForm = ({ mode, onLogin, onSignup, teams = [] }) => {
                     error={teamError}
                     teams={teams}
                 />
+
+                {isTeamsLoading && (
+                    <p className="mt-3 text-center text-sm text-slate-600" role="status">
+                        Memuat daftar tim...
+                    </p>
+                )}
+                {!isTeamsLoading && teamsError && (
+                    <div className="mt-3 text-center" role="alert">
+                        <p className="text-sm text-red-600">
+                            Daftar tim tidak dapat dimuat. Periksa koneksi lalu coba lagi.
+                        </p>
+                        <button
+                            type="button"
+                            onClick={onRetryTeams}
+                            className="mt-2 text-sm font-medium text-emerald underline"
+                        >
+                            Coba lagi
+                        </button>
+                    </div>
+                )}
+                {!isTeamsLoading && !teamsError && teams.length === 0 && (
+                    <p className="mt-3 text-center text-sm text-slate-600" role="status">
+                        Belum ada tim yang tersedia.
+                    </p>
+                )}
 
                 <div className="mt-10 space-y-4">
                     <FormField
